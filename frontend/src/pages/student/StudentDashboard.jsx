@@ -70,6 +70,18 @@ export default function StudentDashboard() {
       .catch(() => {})
   }
 
+  const refreshAttendance = () => {
+    api.get('/student/attendance')
+      .then((res) => { if (res.data) setAttendanceData(res.data) })
+      .catch(() => {})
+  }
+
+  useEffect(() => {
+    if (activeTab === 'attendance') {
+      refreshAttendance()
+    }
+  }, [activeTab])
+
   useEffect(() => {
     fetchRevalApps()
     fetchRevalConfig()
@@ -117,9 +129,7 @@ export default function StudentDashboard() {
       .catch(() => {})
 
     // 8. Attendance
-    api.get('/student/attendance')
-      .then((res) => { if (res.data) setAttendanceData(res.data) })
-      .catch(() => {})
+    refreshAttendance()
 
     // 9. Internal Timetable
     api.get('/student/internal-timetable')
@@ -619,7 +629,7 @@ export default function StudentDashboard() {
                 {/* Banner Greeting */}
                 <div className="greeting-banner-flex">
                   <div>
-                    <h1 className="greeting-title">Good Day, {userProfile?.full_name || user?.fullName || 'Student'}! 🖐️</h1>
+                    <h1 className="greeting-title">Good Day, <span className="greeting-name-highlight">{userProfile?.full_name || user?.fullName || 'Student'}</span>! 🖐️</h1>
                     <p className="greeting-sub">Keep Learning, Keep Growing!</p>
                   </div>
                   <div className="motivation-quote-box">
@@ -1380,7 +1390,7 @@ export default function StudentDashboard() {
             {/* Tab 12: Attendance */}
             {activeTab === 'attendance' && (
               <div className="content-card" style={{ padding: '24px 28px', background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)' }}>
-                <ExactAttendanceView attendanceData={attendanceData} />
+                <ExactAttendanceView attendanceData={attendanceData} onRefresh={refreshAttendance} />
               </div>
             )}
 
@@ -2297,74 +2307,444 @@ function AiStudySection({ subjects = [], materials = [], onOpenPdf, onSaveBookma
   )
 }
 
-function ExactAttendanceView({ attendanceData }) {
+function ExactAttendanceView({ attendanceData, onRefresh }) {
   const [subTab, setSubTab] = useState('current')
   const hasData = Boolean(attendanceData && attendanceData.hasAnyAttendance)
   const overallPct = hasData ? (attendanceData?.overallPercentage ?? 0) : 0
   const totalClasses = hasData ? (attendanceData?.totalClasses ?? 0) : 0
   const attendedClasses = hasData ? (attendanceData?.attendedClasses ?? 0) : 0
-  const absentClasses = hasData ? (attendanceData?.absentClasses ?? 0) : 0
+  const absentClasses = hasData ? (attendanceData?.absentClasses ?? Math.max(0, totalClasses - attendedClasses)) : 0
+  const isCondoned = Boolean(attendanceData?.isCondoned)
   const isEligible = hasData ? (attendanceData?.isEligible !== false) : true
-  const subjectsList = attendanceData?.subjectBreakdown || []
+  const overallShortagePct = hasData && overallPct < 75
+    ? (attendanceData?.overallShortagePercentage ?? Math.round((75 - overallPct) * 100) / 100)
+    : 0
+  const overallClassesNeeded = hasData && overallPct < 75
+    ? (attendanceData?.overallClassesNeededFor75 ?? Math.max(0, Math.ceil(3 * totalClasses - 4 * attendedClasses)))
+    : 0
+  const subjectsList = (attendanceData?.subjectBreakdown || []).map((sub) => {
+    const total = Number(sub.totalClasses || 0)
+    const attended = Number(sub.attendedClasses || 0)
+    const absent = sub.absentClasses !== undefined ? Number(sub.absentClasses) : Math.max(0, total - attended)
+    const hasSubData = Boolean(sub.hasAttendance ?? total > 0)
+    const pct = total > 0 ? Number(sub.percentage ?? Math.round((attended / total) * 10000) / 100) : 0
+    const isShortage = hasSubData && pct < 75
+    const shortagePct = isShortage
+      ? Number(sub.shortagePercentage ?? Math.round((75 - pct) * 100) / 100)
+      : 0
+    const classesNeeded = isShortage
+      ? Number(sub.classesNeededFor75 ?? Math.max(0, Math.ceil(3 * total - 4 * attended)))
+      : 0
+    const classesCanMiss = hasSubData && !isShortage
+      ? Number(sub.classesCanMiss ?? Math.max(0, Math.floor((4 * attended - 3 * total) / 3)))
+      : 0
+    return {
+      ...sub,
+      totalClasses: total,
+      attendedClasses: attended,
+      absentClasses: absent,
+      hasAttendance: hasSubData,
+      percentage: pct,
+      isShortage,
+      shortagePercentage: shortagePct,
+      classesNeededFor75: classesNeeded,
+      classesCanMiss,
+    }
+  })
+  const shortageSubjectsCount = subjectsList.filter((s) => s.isShortage).length
   const dailyLogs = attendanceData?.dailyLogs || []
 
   return (
-    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div style={{ background: '#ffffff', borderRadius: 20, padding: 24, border: '2px solid #0f172a' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <h2 style={{ margin: 0, fontSize: 22, fontWeight: 900 }}>
-            📅 Academic Attendance & Exam Eligibility
-          </h2>
+    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Top Overview Card */}
+      <div style={{ background: '#ffffff', borderRadius: 18, padding: 24, border: '1.5px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15, 23, 42, 0.04)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 21, fontWeight: 900, color: '#0f172a' }}>
+              📅 Academic Attendance &amp; Exam Eligibility
+            </h2>
+            <p style={{ margin: '4px 0 0 0', fontSize: 12.5, color: '#64748b', fontWeight: 600 }}>
+              Minimum 75% attendance required per institutional exam regulations ({attendanceData?.semesterLabel || 'Current Semester'})
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 12,
+                  border: '1.5px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+                title="Fetch latest attendance marked by faculty"
+              >
+                🔄 Refresh
+              </button>
+            )}
+            <span style={{
+              padding: '6px 14px',
+              borderRadius: 20,
+              fontSize: 12,
+              fontWeight: 800,
+              background: !hasData ? '#f1f5f9' : isCondoned ? '#fef3c7' : isEligible ? '#ecfdf5' : '#fef2f2',
+              color: !hasData ? '#475569' : isCondoned ? '#b45309' : isEligible ? '#059669' : '#dc2626',
+              border: `1.5px solid ${!hasData ? '#cbd5e1' : isCondoned ? '#fde68a' : isEligible ? '#a7f3d0' : '#fecaca'}`,
+            }}>
+              {!hasData
+                ? '⏳ Pending Faculty Log'
+                : isCondoned
+                  ? '🩺 Condoned by HOD (Eligible)'
+                  : isEligible
+                    ? '✅ Exam Eligible (≥ 75%)'
+                    : `⚠️ Attendance Shortage (${overallShortagePct}% Short)`}
+            </span>
+          </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
-          <div style={{ background: '#f8fafc', padding: 16, borderRadius: 12, border: '1px solid #cbd5e1' }}>
-            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>Overall Attendance</span>
-            <div style={{ fontSize: 24, fontWeight: 900, color: !hasData ? '#64748b' : isEligible ? '#10b981' : '#ef4444' }}>
-              {hasData ? `${Math.round(overallPct)}%` : 'Pending Log'}
+        {/* 5 Summary Stat Boxes */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 14 }}>
+          <div style={{ background: '#f8fafc', padding: 16, borderRadius: 14, border: '1.5px solid #e2e8f0' }}>
+            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>Overall Attendance</span>
+            <div style={{ fontSize: 26, fontWeight: 900, color: !hasData ? '#64748b' : isEligible ? '#059669' : '#dc2626', marginTop: 4 }}>
+              {hasData ? `${overallPct}%` : 'Pending'}
             </div>
+            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, fontWeight: 600 }}>Target: 75% minimum</div>
           </div>
 
-          <div style={{ background: '#f8fafc', padding: 16, borderRadius: 12, border: '1px solid #cbd5e1' }}>
-            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>Conducted / Attended</span>
-            <div style={{ fontSize: 20, fontWeight: 900, color: '#2563eb' }}>
-              {attendedClasses} / {totalClasses} Hrs
+          <div style={{ background: '#eff6ff', padding: 16, borderRadius: 14, border: '1.5px solid #bfdbfe' }}>
+            <span style={{ fontSize: 11, color: '#1e40af', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>Total Conducted</span>
+            <div style={{ fontSize: 26, fontWeight: 900, color: '#1d4ed8', marginTop: 4 }}>
+              {totalClasses} <span style={{ fontSize: 14, fontWeight: 700 }}>Hrs</span>
+            </div>
+            <div style={{ fontSize: 11, color: '#3b82f6', marginTop: 2, fontWeight: 600 }}>Across {subjectsList.filter((s) => s.hasAttendance).length} marked subject(s)</div>
+          </div>
+
+          <div style={{ background: '#ecfdf5', padding: 16, borderRadius: 14, border: '1.5px solid #a7f3d0' }}>
+            <span style={{ fontSize: 11, color: '#065f46', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>Classes Present</span>
+            <div style={{ fontSize: 26, fontWeight: 900, color: '#059669', marginTop: 4 }}>
+              {attendedClasses} <span style={{ fontSize: 14, fontWeight: 700 }}>Hrs</span>
+            </div>
+            <div style={{ fontSize: 11, color: '#10b981', marginTop: 2, fontWeight: 600 }}>Attended sessions</div>
+          </div>
+
+          <div style={{ background: '#fef2f2', padding: 16, borderRadius: 14, border: '1.5px solid #fecaca' }}>
+            <span style={{ fontSize: 11, color: '#991b1b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>Classes Absent</span>
+            <div style={{ fontSize: 26, fontWeight: 900, color: '#dc2626', marginTop: 4 }}>
+              {absentClasses} <span style={{ fontSize: 14, fontWeight: 700 }}>Hrs</span>
+            </div>
+            <div style={{ fontSize: 11, color: '#ef4444', marginTop: 2, fontWeight: 600 }}>Missed sessions</div>
+          </div>
+
+          <div style={{
+            background: !hasData ? '#f8fafc' : overallShortagePct > 0 ? '#fffbeb' : '#ecfdf5',
+            padding: 16,
+            borderRadius: 14,
+            border: `1.5px solid ${!hasData ? '#e2e8f0' : overallShortagePct > 0 ? '#fde68a' : '#a7f3d0'}`,
+          }}>
+            <span style={{ fontSize: 11, color: !hasData ? '#64748b' : overallShortagePct > 0 ? '#92400e' : '#065f46', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+              Shortage Percentage
+            </span>
+            <div style={{ fontSize: 26, fontWeight: 900, color: !hasData ? '#64748b' : overallShortagePct > 0 ? '#d97706' : '#059669', marginTop: 4 }}>
+              {!hasData ? '—' : `${overallShortagePct}%`}
+            </div>
+            <div style={{ fontSize: 11, color: !hasData ? '#64748b' : overallShortagePct > 0 ? '#b45309' : '#059669', marginTop: 2, fontWeight: 700 }}>
+              {!hasData
+                ? 'Awaiting marks'
+                : overallShortagePct > 0
+                  ? `Attend ${overallClassesNeeded} more class(es) for 75%`
+                  : `${shortageSubjectsCount} subject(s) in shortage`}
             </div>
           </div>
         </div>
+
+        {/* Shortage Warning Banner */}
+        {hasData && overallPct < 75 && (
+          <div style={{
+            marginTop: 16,
+            padding: '12px 16px',
+            borderRadius: 12,
+            background: isCondoned ? '#fffbeb' : '#fef2f2',
+            border: `1.5px solid ${isCondoned ? '#fde68a' : '#fecaca'}`,
+            color: isCondoned ? '#92400e' : '#991b1b',
+            fontSize: 13,
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}>
+            <span>
+              {isCondoned
+                ? `🩺 Your overall attendance is ${overallPct}% (${overallShortagePct}% shortage), but HOD has granted Medical Condonation.`
+                : `⚠️ Shortage Alert: You are short by ${overallShortagePct}% overall (${attendedClasses} Present, ${absentClasses} Absent out of ${totalClasses} Hrs). Attend ${overallClassesNeeded} consecutive class(es) to reach 75%.`}
+            </span>
+          </div>
+        )}
       </div>
 
+      {/* Tabs */}
       <div style={{ display: 'flex', gap: 12, borderBottom: '2px solid #e2e8f0' }}>
         <button
           onClick={() => setSubTab('current')}
-          style={{ padding: '10px 20px', border: 'none', background: 'transparent', fontWeight: 800, fontSize: 14, color: subTab === 'current' ? '#2563eb' : '#64748b', borderBottom: subTab === 'current' ? '3px solid #2563eb' : 'none' }}
+          style={{ padding: '10px 20px', border: 'none', background: 'transparent', fontWeight: 800, fontSize: 14, cursor: 'pointer', color: subTab === 'current' ? '#2563eb' : '#64748b', borderBottom: subTab === 'current' ? '3px solid #2563eb' : 'none' }}
         >
-          📚 Subject Attendance Breakdown ({subjectsList.length})
+          📚 Subject Attendance &amp; Shortage Breakdown ({subjectsList.length})
         </button>
+        {dailyLogs.length > 0 && (
+          <button
+            onClick={() => setSubTab('logs')}
+            style={{ padding: '10px 20px', border: 'none', background: 'transparent', fontWeight: 800, fontSize: 14, cursor: 'pointer', color: subTab === 'logs' ? '#2563eb' : '#64748b', borderBottom: subTab === 'logs' ? '3px solid #2563eb' : 'none' }}
+          >
+            🗓️ Class Session Log ({dailyLogs.length} Days)
+          </button>
+        )}
       </div>
 
       {subTab === 'current' && (
-        <div>
-          {!hasData || subjectsList.length === 0 ? (
-            <div style={{ padding: 40, textAlign: 'center', color: '#64748b', background: '#ffffff', borderRadius: 16, border: '1px dashed #cbd5e1' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {subjectsList.length === 0 ? (
+            <div style={{ padding: 40, textAlign: 'center', color: '#64748b', background: '#ffffff', borderRadius: 16, border: '1.5px dashed #cbd5e1' }}>
               <div style={{ fontSize: 40, marginBottom: 10 }}>⏳</div>
-              <h3 style={{ margin: 0 }}>No attendance records available yet.</h3>
+              <h3 style={{ margin: 0, color: '#0f172a' }}>No attendance records available yet.</h3>
               <p style={{ fontSize: 13, color: '#64748b', margin: '6px 0 0 0' }}>
                 Attendance records logged by your subject instructors will appear here automatically.
               </p>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 16 }}>
-              {subjectsList.map((sub, idx) => (
-                <div key={idx} style={{ background: '#ffffff', padding: 20, borderRadius: 16, border: '1px solid #e2e8f0' }}>
-                  <strong>{sub.subjectName}</strong>
-                  <div style={{ fontSize: 18, fontWeight: 900, color: sub.isEligible ? '#10b981' : '#ef4444', marginTop: 8 }}>
-                    {sub.percentage}% ({sub.attendedClasses}/{sub.totalClasses} Hrs)
-                  </div>
+            <>
+              {/* Subject-Wise Cards */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 16 }}>
+                {subjectsList.map((sub, idx) => {
+                  const statusColor = !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#dc2626' : '#059669'
+                  const statusBg = !sub.hasAttendance ? '#f1f5f9' : sub.isShortage ? '#fef2f2' : '#ecfdf5'
+                  const statusBorder = !sub.hasAttendance ? '#cbd5e1' : sub.isShortage ? '#fecaca' : '#a7f3d0'
+                  const barColor = !sub.hasAttendance ? '#cbd5e1' : sub.isShortage ? '#ef4444' : '#10b981'
+
+                  return (
+                    <div key={sub.subjectId || idx} style={{
+                      background: '#ffffff',
+                      padding: 20,
+                      borderRadius: 16,
+                      border: `1.5px solid ${sub.isShortage ? '#fecaca' : '#e2e8f0'}`,
+                      boxShadow: '0 4px 12px rgba(15, 23, 42, 0.03)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 14,
+                    }}>
+                      {/* Card Header */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 15, fontWeight: 800, color: '#0f172a' }}>{sub.subjectName}</div>
+                          <div style={{ fontSize: 11.5, color: '#64748b', fontWeight: 600, marginTop: 2 }}>
+                            Code: {sub.subjectCode} · Required: 75%
+                          </div>
+                        </div>
+                        <span style={{
+                          padding: '4px 10px',
+                          borderRadius: 16,
+                          fontSize: 11,
+                          fontWeight: 800,
+                          whiteSpace: 'nowrap',
+                          background: statusBg,
+                          color: statusColor,
+                          border: `1px solid ${statusBorder}`,
+                        }}>
+                          {!sub.hasAttendance
+                            ? '⏳ Not Marked'
+                            : sub.isShortage
+                              ? `⚠️ ${sub.shortagePercentage}% Short`
+                              : '✅ Eligible'}
+                        </span>
+                      </div>
+
+                      {/* Percentage + Progress Bar */}
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+                          <span style={{ fontSize: 24, fontWeight: 900, color: statusColor }}>
+                            {sub.hasAttendance ? `${sub.percentage}%` : 'Pending'}
+                          </span>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
+                            {sub.attendedClasses} / {sub.totalClasses} Hrs Attended
+                          </span>
+                        </div>
+                        <div style={{ position: 'relative', height: 10, background: '#f1f5f9', borderRadius: 999, overflow: 'hidden', border: '1px solid #e2e8f0' }}>
+                          <div style={{
+                            width: `${Math.min(100, Math.max(0, sub.percentage))}%`,
+                            height: '100%',
+                            background: barColor,
+                            borderRadius: 999,
+                            transition: 'width 0.3s ease',
+                          }} />
+                        </div>
+                      </div>
+
+                      {/* 4 Metrics Grid: Conducted, Present, Absent, Shortage */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                        <div style={{ background: '#f8fafc', padding: '8px 6px', borderRadius: 10, textAlign: 'center', border: '1px solid #e2e8f0' }}>
+                          <div style={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>Conducted</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>{sub.totalClasses}</div>
+                        </div>
+                        <div style={{ background: '#ecfdf5', padding: '8px 6px', borderRadius: 10, textAlign: 'center', border: '1px solid #a7f3d0' }}>
+                          <div style={{ fontSize: 10, color: '#065f46', fontWeight: 700 }}>Present</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: '#059669', marginTop: 2 }}>{sub.attendedClasses}</div>
+                        </div>
+                        <div style={{ background: '#fef2f2', padding: '8px 6px', borderRadius: 10, textAlign: 'center', border: '1px solid #fecaca' }}>
+                          <div style={{ fontSize: 10, color: '#991b1b', fontWeight: 700 }}>Absent</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: '#dc2626', marginTop: 2 }}>{sub.absentClasses}</div>
+                        </div>
+                        <div style={{
+                          background: !sub.hasAttendance ? '#f8fafc' : sub.isShortage ? '#fffbeb' : '#ecfdf5',
+                          padding: '8px 6px',
+                          borderRadius: 10,
+                          textAlign: 'center',
+                          border: `1px solid ${!sub.hasAttendance ? '#e2e8f0' : sub.isShortage ? '#fde68a' : '#a7f3d0'}`,
+                        }}>
+                          <div style={{ fontSize: 10, color: !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#92400e' : '#065f46', fontWeight: 700 }}>Shortage</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#d97706' : '#059669', marginTop: 2 }}>
+                            {!sub.hasAttendance ? '—' : `${sub.shortagePercentage}%`}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Actionable Recovery / Buffer Tip */}
+                      <div style={{
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        background: statusBg,
+                        color: statusColor,
+                        border: `1px solid ${statusBorder}`,
+                      }}>
+                        {!sub.hasAttendance
+                          ? '⏳ Attendance not entered yet for this subject.'
+                          : sub.isShortage
+                            ? `📌 Short by ${sub.shortagePercentage}% — Attend ${sub.classesNeededFor75} consecutive class(es) to reach 75%.`
+                            : `✅ Eligible — Can safely miss up to ${sub.classesCanMiss} class(es) while staying ≥ 75%.`}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* Detailed Subject-Wise Summary Table */}
+              <div style={{ background: '#ffffff', borderRadius: 16, border: '1.5px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 4px 14px rgba(15, 23, 42, 0.03)' }}>
+                <div style={{ padding: '14px 20px', borderBottom: '1.5px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 14, color: '#0f172a' }}>📊 Complete Subject-Wise Attendance &amp; Shortage Sheet</strong>
+                  <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Cutoff: 75%</span>
                 </div>
-              ))}
-            </div>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                    <thead>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', textAlign: 'left', color: '#475569' }}>
+                        <th style={{ padding: '12px 16px', fontWeight: 800 }}>Subject</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800, textAlign: 'center' }}>Conducted</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800, textAlign: 'center' }}>Present</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800, textAlign: 'center' }}>Absent</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800, textAlign: 'center' }}>Attendance %</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800, textAlign: 'center' }}>Shortage %</th>
+                        <th style={{ padding: '12px 14px', fontWeight: 800 }}>To Reach 75% / Margin</th>
+                        <th style={{ padding: '12px 16px', fontWeight: 800, textAlign: 'center' }}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subjectsList.map((sub, idx) => (
+                        <tr key={sub.subjectId || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '12px 16px', fontWeight: 700, color: '#0f172a' }}>{sub.subjectName}</td>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 700, color: '#0f172a' }}>{sub.totalClasses}</td>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 800, color: '#059669' }}>{sub.attendedClasses}</td>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 800, color: '#dc2626' }}>{sub.absentClasses}</td>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 900, color: !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#dc2626' : '#059669' }}>
+                            {sub.hasAttendance ? `${sub.percentage}%` : '—'}
+                          </td>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 800, color: !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#dc2626' : '#059669' }}>
+                            {!sub.hasAttendance ? '—' : sub.isShortage ? `${sub.shortagePercentage}%` : '0%'}
+                          </td>
+                          <td style={{ padding: '12px 14px', fontSize: 12, fontWeight: 600, color: '#475569' }}>
+                            {!sub.hasAttendance
+                              ? 'Pending entry'
+                              : sub.isShortage
+                                ? `Attend ${sub.classesNeededFor75} more class(es)`
+                                : `Can miss ${sub.classesCanMiss} class(es)`}
+                          </td>
+                          <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                            <span style={{
+                              padding: '3px 10px',
+                              borderRadius: 12,
+                              fontSize: 11,
+                              fontWeight: 800,
+                              background: !sub.hasAttendance ? '#f1f5f9' : sub.isShortage ? '#fef2f2' : '#ecfdf5',
+                              color: !sub.hasAttendance ? '#64748b' : sub.isShortage ? '#dc2626' : '#059669',
+                            }}>
+                              {!sub.hasAttendance ? 'Pending' : sub.isShortage ? 'Shortage' : 'Eligible'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {/* Overall Totals Row */}
+                      <tr style={{ background: '#f8fafc', borderTop: '2px solid #e2e8f0', fontWeight: 900 }}>
+                        <td style={{ padding: '12px 16px', color: '#0f172a' }}>OVERALL TOTAL</td>
+                        <td style={{ padding: '12px 14px', textAlign: 'center', color: '#0f172a' }}>{totalClasses}</td>
+                        <td style={{ padding: '12px 14px', textAlign: 'center', color: '#059669' }}>{attendedClasses}</td>
+                        <td style={{ padding: '12px 14px', textAlign: 'center', color: '#dc2626' }}>{absentClasses}</td>
+                        <td style={{ padding: '12px 14px', textAlign: 'center', color: !hasData ? '#64748b' : overallPct < 75 ? '#dc2626' : '#059669' }}>
+                          {hasData ? `${overallPct}%` : '—'}
+                        </td>
+                        <td style={{ padding: '12px 14px', textAlign: 'center', color: !hasData ? '#64748b' : overallShortagePct > 0 ? '#dc2626' : '#059669' }}>
+                          {hasData ? `${overallShortagePct}%` : '—'}
+                        </td>
+                        <td style={{ padding: '12px 14px', fontSize: 12, color: '#0f172a' }}>
+                          {!hasData ? '—' : overallShortagePct > 0 ? `Need ${overallClassesNeeded} class(es) for 75%` : 'Cutoff Satisfied'}
+                        </td>
+                        <td style={{ padding: '12px 16px', textAlign: 'center', color: !hasData ? '#64748b' : isEligible ? '#059669' : '#dc2626' }}>
+                          {!hasData ? 'Pending' : isCondoned ? 'Condoned' : isEligible ? 'Eligible' : 'Shortage'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
           )}
+        </div>
+      )}
+
+      {subTab === 'logs' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {dailyLogs.map((day, dIdx) => (
+            <div key={dIdx} style={{ background: '#ffffff', padding: 16, borderRadius: 14, border: '1.5px solid #e2e8f0' }}>
+              <div style={{ fontWeight: 800, fontSize: 13.5, color: '#0f172a', marginBottom: 10 }}>
+                📅 {day.date} ({day.day})
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                {(day.slots || []).map((slot, sIdx) => {
+                  const isAbs = slot.type === 'absent'
+                  return (
+                    <div key={sIdx} style={{
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      background: isAbs ? '#fef2f2' : '#ecfdf5',
+                      border: `1px solid ${isAbs ? '#fecaca' : '#a7f3d0'}`,
+                      fontSize: 12,
+                    }}>
+                      <strong style={{ color: isAbs ? '#dc2626' : '#059669' }}>
+                        {isAbs ? '❌ Absent' : '✅ Present'}
+                      </strong>{' '}
+                      · <span style={{ color: '#0f172a', fontWeight: 700 }}>{slot.subjectName}</span>{' '}
+                      <span style={{ color: '#64748b' }}>({slot.slotTime})</span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

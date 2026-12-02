@@ -375,11 +375,12 @@
 }
 
 .greeting-title {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 900;
-  color: #ffffff !important;
+  color: #0f172a !important;
   margin: 0;
   letter-spacing: -0.02em;
+  text-shadow: none !important;
 }
 
 .greeting-sub {
@@ -830,11 +831,15 @@
 
 .eduexam-shell .greeting-title,
 .greeting-title {
-  color: #ffffff !important;
+  color: #0f172a !important;
   font-size: 26px !important;
   font-weight: 900 !important;
   letter-spacing: -0.02em !important;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5) !important;
+  text-shadow: none !important;
+}
+
+.greeting-name-highlight {
+  color: #2563eb !important;
 }
 
 .eduexam-shell .greeting-sub,

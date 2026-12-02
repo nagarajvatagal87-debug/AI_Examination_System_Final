@@ -1,6 +1,56 @@
+import React from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext.jsx'
 import ProtectedRoute from './routes/ProtectedRoute.jsx'
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { hasError: false, error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error }
+  }
+  componentDidCatch(error, info) {
+    console.error('Application Error:', error, info)
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, background: '#f8fafc', fontFamily: 'Inter, system-ui, sans-serif' }}>
+          <div style={{ maxWidth: 480, width: '100%', background: '#ffffff', border: '1.5px solid #e2e8f0', borderRadius: 16, padding: 28, textAlign: 'center', boxShadow: '0 8px 24px rgba(15, 23, 42, 0.06)' }}>
+            <h2 style={{ margin: '0 0 8px 0', color: '#dc2626', fontSize: 20, fontWeight: 800 }}>Something went wrong loading this page</h2>
+            <p style={{ margin: '0 0 18px 0', color: '#475569', fontSize: 13 }}>{this.state.error?.message || 'Unexpected application error'}</p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem('user_avatar')
+                    localStorage.removeItem('user_session')
+                    localStorage.removeItem('auth_token')
+                  } catch (e) {}
+                  window.location.href = '/'
+                }}
+                style={{ padding: '10px 18px', borderRadius: 10, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Reset Session &amp; Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                style={{ padding: '10px 18px', borderRadius: 10, border: '1.5px solid #cbd5e1', background: '#fff', color: '#0f172a', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 import Landing from './pages/Landing.jsx'
 import Login from './pages/auth/Login.jsx'
@@ -51,9 +101,10 @@ function ExamPreviewWrapper() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
+    <AppErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
           {/* Public routes — no login required */}
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
@@ -143,5 +194,6 @@ export default function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </AppErrorBoundary>
   )
 }

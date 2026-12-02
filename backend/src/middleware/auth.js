@@ -71,14 +71,14 @@ async function requireAuth(req, res, next) {
     if (!error && data?.user) {
       let { data: profile } = await supabaseAdmin
         .from("profiles")
-        .select("id, role, full_name, department_id")
+        .select("id, role, full_name, department_id, email, registration_no")
         .eq("id", data.user.id)
         .maybeSingle();
 
       if (!profile && data.user.email) {
         const { data: profileByEmail } = await supabaseAdmin
           .from("profiles")
-          .select("id, role, full_name, department_id")
+          .select("id, role, full_name, department_id, email, registration_no")
           .ilike("email", data.user.email)
           .maybeSingle();
         profile = profileByEmail;

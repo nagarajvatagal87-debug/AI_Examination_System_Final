@@ -3,13 +3,56 @@ import api, { setAuthToken } from '../api/client.js'
 
 const AuthContext = createContext(null)
 
+const MAX_LOCAL_AVATAR_LEN = 1_500_000
+
+function safeGetItem(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch (e) {
+    return null
+  }
+}
+
+function safeSetItem(key, val) {
+  try {
+    localStorage.setItem(key, val)
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+function persistSessionSafely(userObj, avatar) {
+  if (!userObj) return
+  // Never duplicate large base64 data URIs inside user_session
+  const isLargeAvatar = typeof avatar === 'string' && avatar.length > 100_000
+  const sessionPayload = {
+    ...userObj,
+    avatarUrl: isLargeAvatar ? undefined : userObj.avatarUrl,
+    avatar_url: isLargeAvatar ? undefined : userObj.avatar_url,
+  }
+
+  if (avatar && avatar.length <= MAX_LOCAL_AVATAR_LEN) {
+    safeSetItem('user_avatar', avatar)
+  } else if (isLargeAvatar) {
+    try { localStorage.removeItem('user_avatar') } catch (e) {}
+  }
+
+  const serialized = JSON.stringify(sessionPayload)
+  if (!safeSetItem('user_session', serialized)) {
+    // Clear oversized avatar cache and retry lightweight session
+    try { localStorage.removeItem('user_avatar') } catch (e) {}
+    safeSetItem('user_session', serialized)
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
     try {
-      const savedUser = localStorage.getItem('user_session')
+      const savedUser = safeGetItem('user_session')
       if (savedUser) {
         const parsed = JSON.parse(savedUser)
-        const cachedAvatar = localStorage.getItem('user_avatar')
+        const cachedAvatar = safeGetItem('user_avatar')
         if (cachedAvatar && !parsed.avatarUrl) {
           parsed.avatarUrl = cachedAvatar
           parsed.avatar_url = cachedAvatar
@@ -22,16 +65,13 @@ export function AuthProvider({ children }) {
 
   // Synchronize profile & avatar from backend on mount if token exists
   useEffect(() => {
-    const token = localStorage.getItem('auth_token')
+    const token = safeGetItem('auth_token')
     if (token) {
       setAuthToken(token)
       api.get('/profile')
         .then((res) => {
           if (res.data) {
-            const avatar = res.data.avatarUrl || res.data.avatar_url || localStorage.getItem('user_avatar') || null
-            if (avatar) {
-              localStorage.setItem('user_avatar', avatar)
-            }
+            const avatar = res.data.avatarUrl || res.data.avatar_url || safeGetItem('user_avatar') || null
             setUser((prev) => {
               const updated = {
                 ...(prev || {}),
@@ -45,7 +85,7 @@ export function AuthProvider({ children }) {
                 registrationNo: res.data.registration_no || prev?.registrationNo,
                 department_id: res.data.department_id || prev?.department_id,
               }
-              localStorage.setItem('user_session', JSON.stringify(updated))
+              persistSessionSafely(updated, avatar)
               return updated
             })
           }
@@ -57,12 +97,12 @@ export function AuthProvider({ children }) {
   // Listen for avatar updates across components
   useEffect(() => {
     function handleAvatarUpdate(e) {
-      const newAvatar = e.detail?.avatarUrl || localStorage.getItem('user_avatar')
+      const newAvatar = e.detail?.avatarUrl || safeGetItem('user_avatar')
       if (newAvatar) {
         setUser((prev) => {
           if (!prev) return prev
           const updated = { ...prev, avatarUrl: newAvatar, avatar_url: newAvatar }
-          localStorage.setItem('user_session', JSON.stringify(updated))
+          persistSessionSafely(updated, newAvatar)
           return updated
         })
       }
@@ -72,40 +112,38 @@ export function AuthProvider({ children }) {
   }, [])
 
   const login = (userData) => {
-    const avatar = userData.avatarUrl || userData.avatar_url || localStorage.getItem('user_avatar') || null
+    const avatar = userData?.avatarUrl || userData?.avatar_url || safeGetItem('user_avatar') || null
     const completeUser = {
       ...userData,
       avatarUrl: avatar,
       avatar_url: avatar,
     }
-    if (avatar) {
-      localStorage.setItem('user_avatar', avatar)
-    }
     setUser(completeUser)
-    localStorage.setItem('user_session', JSON.stringify(completeUser))
+    persistSessionSafely(completeUser, avatar)
   }
 
   const updateUser = (data) => {
     setUser((prev) => {
-      const avatar = data.avatarUrl || data.avatar_url || prev?.avatarUrl || localStorage.getItem('user_avatar') || null
-      if (avatar) {
-        localStorage.setItem('user_avatar', avatar)
-      }
+      const avatar = data?.avatarUrl || data?.avatar_url || prev?.avatarUrl || safeGetItem('user_avatar') || null
       const updated = {
         ...(prev || {}),
         ...data,
         avatarUrl: avatar,
         avatar_url: avatar,
       }
-      localStorage.setItem('user_session', JSON.stringify(updated))
-      window.dispatchEvent(new CustomEvent('user_avatar_updated', { detail: { avatarUrl: avatar } }))
+      persistSessionSafely(updated, avatar)
+      try {
+        window.dispatchEvent(new CustomEvent('user_avatar_updated', { detail: { avatarUrl: avatar } }))
+      } catch (e) {}
       return updated
     })
   }
 
   const logout = () => {
-    localStorage.removeItem('user_session')
-    localStorage.removeItem('user_avatar')
+    try {
+      localStorage.removeItem('user_session')
+      localStorage.removeItem('user_avatar')
+    } catch (e) {}
     setAuthToken(null)
     setUser(null)
   }

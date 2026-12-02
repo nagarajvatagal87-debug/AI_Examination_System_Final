@@ -106,8 +106,18 @@ async function updateSubjectAttendance(subjectId, attendanceList) {
   const updatedRecords = [];
   attendanceList.forEach((item) => {
     const studentId = item.student_id || item.studentId;
-    const totalClasses = Math.max(1, Number(item.totalClasses || item.total_classes || 40));
-    const attendedClasses = Math.min(totalClasses, Math.max(0, Number(item.attendedClasses || item.attended_classes || 0)));
+    if (!studentId) return;
+
+    const rawTotal = item.totalClasses ?? item.total_classes;
+    const rawAttended = item.attendedClasses ?? item.attended_classes ?? 0;
+
+    // Do not turn untouched 0/0 students into 0/40 shortage records when saving
+    if (rawTotal !== undefined && rawTotal !== null && Number(rawTotal) <= 0 && Number(rawAttended) <= 0) {
+      return;
+    }
+
+    const totalClasses = Math.max(1, Number(rawTotal ?? 40));
+    const attendedClasses = Math.min(totalClasses, Math.max(0, Number(rawAttended || 0)));
     const percentage = Math.round((attendedClasses / totalClasses) * 100);
     const isEligible = percentage >= 75;
 
@@ -172,10 +182,17 @@ async function getStudentAttendanceSummary(studentId) {
     const hasRec = Boolean(rec && rec.totalClasses > 0);
     let total = hasRec ? rec.totalClasses : 0;
     let attended = hasRec ? rec.attendedClasses : 0;
+    let absent = Math.max(0, total - attended);
 
     if (hasRec) subjectsWithAttendance++;
 
     const pctFloat = total > 0 ? Math.round((attended / total) * 10000) / 100 : 0;
+    const isShortage = hasRec && pctFloat < 75.0;
+    const shortagePercentage = isShortage ? Math.round((75.0 - pctFloat) * 100) / 100 : 0;
+    const classesNeededFor75 = isShortage ? Math.max(0, Math.ceil(3 * total - 4 * attended)) : 0;
+    const classesCanMiss = hasRec && !isShortage ? Math.max(0, Math.floor((4 * attended - 3 * total) / 3)) : 0;
+    const isCondonedForStudent = condonationSet.has(studentId);
+
     grandTotalClasses += total;
     grandAttendedClasses += attended;
 
@@ -185,15 +202,28 @@ async function getStudentAttendanceSummary(studentId) {
       subjectCode: sub.code || 'SUB',
       totalClasses: total,
       attendedClasses: attended,
+      absentClasses: absent,
       percentage: pctFloat,
+      requiredPercentage: 75,
+      shortagePercentage,
+      classesNeededFor75,
+      classesCanMiss,
       hasAttendance: hasRec,
-      isShortage: hasRec && pctFloat < 75.0,
-      isEligible: hasRec && (pctFloat >= 75.0 || condonationSet.has(studentId))
+      isShortage,
+      isEligible: hasRec && (pctFloat >= 75.0 || isCondonedForStudent),
+      status: !hasRec ? "PENDING" : pctFloat >= 75.0 ? "ELIGIBLE" : isCondonedForStudent ? "CONDONED" : "SHORTAGE",
+      updatedAt: rec?.updatedAt || null
     });
   }
 
   const grandAbsent = Math.max(0, grandTotalClasses - grandAttendedClasses);
   const overallPercentage = grandTotalClasses > 0 ? Math.round((grandAttendedClasses / grandTotalClasses) * 10000) / 100 : 0;
+  const overallShortagePercentage = subjectsWithAttendance > 0 && overallPercentage < 75.0
+    ? Math.round((75.0 - overallPercentage) * 100) / 100
+    : 0;
+  const overallClassesNeededFor75 = subjectsWithAttendance > 0 && overallPercentage < 75.0
+    ? Math.max(0, Math.ceil(3 * grandTotalClasses - 4 * grandAttendedClasses))
+    : 0;
   const isCondonedByHod = condonationSet.has(studentId);
   const isEligible = (grandTotalClasses > 0 && overallPercentage >= 75.0) || isCondonedByHod;
 
@@ -289,9 +319,14 @@ async function getStudentAttendanceSummary(studentId) {
     academicYear: "A.Y. 2026-27 - Odd",
     hasAnyAttendance: subjectsWithAttendance > 0,
     overallPercentage,
+    overallShortagePercentage,
+    overallClassesNeededFor75,
     totalClasses: grandTotalClasses,
     attendedClasses: grandAttendedClasses,
     absentClasses: grandAbsent,
+    shortageSubjectsCount: breakdown.filter((b) => b.isShortage).length,
+    eligibleSubjectsCount: breakdown.filter((b) => b.hasAttendance && !b.isShortage).length,
+    pendingSubjectsCount: breakdown.filter((b) => !b.hasAttendance).length,
     pendingClasses: 0,
     noAttendanceClasses: 0,
     isEligible,
@@ -302,7 +337,8 @@ async function getStudentAttendanceSummary(studentId) {
         ? (isCondonedByHod ? "ELIGIBLE_CONDONED_BY_HOD" : "ELIGIBLE")
         : "NOT_ELIGIBLE_ATTENDANCE_SHORTAGE",
     subjectBreakdown: breakdown,
-    dailyLogs: generatedDailyLogs
+    dailyLogs: generatedDailyLogs,
+    absencesList: realAbsencesList
   };
 }
 
