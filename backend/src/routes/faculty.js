@@ -10,6 +10,7 @@ const { computeRankings } = require("../services/ranking.service.js");
 const { notify, notifyResultsPublished, sendTrilingualAbsenceEmail } = require("../services/notification.service.js");
 const { storePdf, getPdfBuffer } = require("../services/pdfStore.js");
 const { evaluateWithRag } = require("../services/ragEvaluator.js");
+const { extractPdfOcrText, splitAnswerScriptByQuestion } = require("../services/pdfOcrService.js");
 const { getSubjectAttendance, updateSubjectAttendance } = require("../services/academicStore.js");
 const { getStudentParents, getPrimaryParent, saveStudentParent } = require("../services/parentStore.js");
 const { createNotificationLog, isDuplicateAbsenceEmailSent } = require("../services/notificationLogStore.js");
@@ -250,6 +251,9 @@ router.get("/submissions/:submissionId/pdf", async (req, res) => {
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", "inline; filename=answer-sheet.pdf");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
 
     if (pdfBuf) {
       return res.send(pdfBuf);
@@ -266,7 +270,8 @@ router.get("/submissions/:submissionId/pdf", async (req, res) => {
 
 router.get("/submissions/:submissionId/file", async (req, res) => {
   try {
-    const url = `/api/faculty/submissions/${req.params.submissionId}/pdf`;
+    res.setHeader("Cache-Control", "no-store");
+    const url = `/api/faculty/submissions/${req.params.submissionId}/pdf?v=${Date.now()}`;
     res.json({ url });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1511,18 +1516,8 @@ router.get("/exams/:examId/students", async (req, res) => {
   }
 });
 
-// Helper: Process Answer Sheet Evaluation & Insert DB Rows
-async function processAnswerSheetEvaluation(submissionId, examId, studentId, filePath, userId) {
-  try {
-    await axios.post(
-      `${process.env.GENAI_SERVICE_URL}/agents/process-submission`,
-      { submission_id: submissionId, exam_id: examId, student_id: studentId, scanned_file_path: filePath },
-      { headers: { Authorization: `Bearer ${process.env.GENAI_SERVICE_API_KEY}` } }
-    );
-  } catch (e) {
-    console.log("AI service process-submission skipped, executing node evaluation builder.");
-  }
-
+// Helper: Process Real PDF OCR & Grounded RAG Answer Evaluation
+async function processAnswerSheetEvaluation(submissionId, examId, studentId, filePath, userId, fileBuffer = null) {
   try {
     const { data: examObj } = await supabaseAdmin.from("exams").select("subject_id").eq("id", examId).maybeSingle();
     const subjectId = examObj?.subject_id;
@@ -1534,13 +1529,19 @@ async function processAnswerSheetEvaluation(submissionId, examId, studentId, fil
       .order("question_no", { ascending: true });
 
     if (!questions || questions.length === 0) {
-      return res.json([]);
+      return [];
     }
 
-    const uploadSeed = Date.now();
+    // 1. Read the actual uploaded PDF buffer and extract real OCR text
+    const pdfBuf = fileBuffer || (await getPdfBuffer(submissionId, filePath));
+    const ocrResult = await extractPdfOcrText(pdfBuf);
+    const questionAnswersMap = await splitAnswerScriptByQuestion(ocrResult.fullText, questions);
 
+    // 2. Evaluate each question using the real extracted answer for that question
     for (let idx = 0; idx < questions.length; idx++) {
       const q = questions[idx];
+      const extractedAnswer = (questionAnswersMap[String(q.question_no)] || "").trim();
+      const qOcrConfidence = extractedAnswer ? ocrResult.confidence : 0;
 
       let { data: ans } = await supabaseAdmin
         .from("answers")
@@ -1549,25 +1550,14 @@ async function processAnswerSheetEvaluation(submissionId, examId, studentId, fil
         .eq("question_id", q.id)
         .maybeSingle();
 
-      const studentVariations = [
-        "Comprehensive explanation provided with neat architectural block diagram, core formula derivations, and step-by-step working logic.",
-        "Clear technical definitions and key algorithms outlined. Missing secondary optimization trade-offs mentioned in course notes.",
-        "Correct conceptual overview with practical code/diagram examples. Minor notation inaccuracies in final equation.",
-        "Concise answer covering fundamental principles. Partially answered sub-question 2 without detailed derivation.",
-        "Detailed analysis of system design, security constraints, and database normalization with illustrative figures."
-      ];
-      const charCode = studentId ? studentId.charCodeAt(studentId.length - 1) : idx;
-      const varIdx = (idx + charCode) % studentVariations.length;
-      const ocrSnippet = `[Vision OCR Analysis PDF #${submissionId.slice(0, 4)}]: Student response for Q${q.question_no} (${q.question_text.slice(0, 35)}...): ${studentVariations[varIdx]}`;
-
       if (!ans) {
         const { data: newAns } = await supabaseAdmin
           .from("answers")
           .insert({
             submission_id: submissionId,
             question_id: q.id,
-            ocr_text: ocrSnippet,
-            ocr_confidence: 0.94,
+            ocr_text: extractedAnswer,
+            ocr_confidence: qOcrConfidence,
           })
           .select()
           .single();
@@ -1575,16 +1565,37 @@ async function processAnswerSheetEvaluation(submissionId, examId, studentId, fil
       } else {
         await supabaseAdmin
           .from("answers")
-          .update({ ocr_text: ocrSnippet, ocr_confidence: 0.95 })
+          .update({
+            ocr_text: extractedAnswer,
+            ocr_confidence: qOcrConfidence,
+          })
           .eq("id", ans.id);
       }
 
       if (ans) {
-        // Run RAG-based partial credit evaluation against uploaded course notes with student seed
-        const ragEval = await evaluateWithRag(q.question_text, q.marks, ocrSnippet, subjectId, studentId);
+        const ragEval = await evaluateWithRag(
+          q.question_text,
+          q.marks,
+          extractedAnswer,
+          subjectId,
+          studentId,
+          q.rubric || null,
+          qOcrConfidence
+        );
         const suggestedMarks = ragEval.suggested_marks;
         const confidence = ragEval.confidence;
-        const evidence = ragEval.evidence;
+        const evidencePayload = {
+          explanation: ragEval.explanation,
+          evidence_sources: ragEval.evidence_sources,
+          rubric_breakdown: ragEval.rubric_breakdown,
+          correct_points: ragEval.correct_points,
+          missing_points: ragEval.missing_points,
+          manual_review_flags: ragEval.manual_review_flags,
+          has_course_evidence: ragEval.has_course_evidence,
+          review_status: ragEval.review_status,
+          ocr_confidence: ragEval.ocr_confidence,
+          ocr_method: ocrResult.method,
+        };
 
         const { data: existingEval } = await supabaseAdmin
           .from("evaluations")
@@ -1593,14 +1604,14 @@ async function processAnswerSheetEvaluation(submissionId, examId, studentId, fil
           .maybeSingle();
 
         if (existingEval) {
-          // ALWAYS update evaluation with fresh RAG AI evaluation results for the newly uploaded PDF
           await supabaseAdmin
             .from("evaluations")
             .update({
               ai_suggested_marks: suggestedMarks,
               ai_confidence: confidence,
-              ai_evidence: evidence,
-              final_marks: null, // Reset faculty final mark for fresh evaluation review
+              ai_explanation: ragEval.explanation,
+              ai_evidence: evidencePayload,
+              final_marks: null,
               published: false,
             })
             .eq("id", existingEval.id);
@@ -1609,7 +1620,8 @@ async function processAnswerSheetEvaluation(submissionId, examId, studentId, fil
             answer_id: ans.id,
             ai_suggested_marks: suggestedMarks,
             ai_confidence: confidence,
-            ai_evidence: evidence,
+            ai_explanation: ragEval.explanation,
+            ai_evidence: evidencePayload,
             final_marks: null,
             published: false,
           });
@@ -1636,11 +1648,11 @@ router.post(
       const file = req.file;
       if (!file) return res.status(400).json({ error: "file is required" });
 
-      const path = `answers/${examId}/${studentId}-${Date.now()}.pdf`;
+      const storagePath = `answers/${examId}/${studentId}-${Date.now()}.pdf`;
 
       const { error: uploadError } = await supabaseAdmin.storage
         .from(process.env.SUPABASE_STORAGE_BUCKET || "exam-files")
-        .upload(path, file.buffer, { contentType: file.mimetype, upsert: true });
+        .upload(storagePath, file.buffer, { contentType: file.mimetype, upsert: true });
 
       if (uploadError) {
         console.warn("Storage upload warning:", uploadError.message);
@@ -1655,12 +1667,13 @@ router.post(
 
       let submission = null;
       if (existingSub) {
-        const { data: updatedSub } = await supabaseAdmin
+        const { data: updatedSub, error: updErr } = await supabaseAdmin
           .from("answer_submissions")
-          .update({ scanned_file_path: path, status: "ocr_pending" })
+          .update({ scanned_file_path: storagePath, status: "ocr_pending" })
           .eq("id", existingSub.id)
           .select()
           .single();
+        if (updErr) throw updErr;
         submission = updatedSub;
       } else {
         const { data: newSub, error: subError } = await supabaseAdmin
@@ -1668,7 +1681,7 @@ router.post(
           .insert({
             exam_id: examId,
             student_id: studentId,
-            scanned_file_path: path,
+            scanned_file_path: storagePath,
             status: "ocr_pending",
             uploaded_by: req.user.id,
           })
@@ -1678,10 +1691,10 @@ router.post(
         submission = newSub;
       }
 
-      // Store PDF in cache / disk
+      // Overwrite PDF in memory cache and local disk before running evaluation
       storePdf(submission.id, file.buffer);
 
-      await processAnswerSheetEvaluation(submission.id, examId, studentId, path, req.user.id);
+      await processAnswerSheetEvaluation(submission.id, examId, studentId, storagePath, req.user.id, file.buffer);
 
       res.status(201).json(submission);
     } catch (err) {
@@ -1698,24 +1711,135 @@ router.get("/submissions/:submissionId/evaluations", async (req, res) => {
     const { data, error } = await supabaseAdmin
       .from("evaluations")
       .select(`
-        id, ai_suggested_marks, ai_confidence, ai_evidence,
+        id, ai_suggested_marks, ai_confidence, ai_explanation, ai_evidence,
         final_marks, published,
         answers!inner (
           id, ocr_text, ocr_confidence, submission_id,
-          questions ( id, question_text, marks, question_no )
+          questions ( id, question_text, marks, question_no, rubric )
         )
       `)
       .eq("answers.submission_id", submissionId);
 
     if (error) throw error;
 
-    const sorted = (data || []).sort((a, b) => {
+    const enriched = (data || []).map((item) => {
+      const ev = item.ai_evidence && typeof item.ai_evidence === "object" ? item.ai_evidence : {};
+      const rawConf = item.answers?.ocr_confidence ?? 0;
+      const ocrPct = ev.ocr_confidence !== undefined
+        ? ev.ocr_confidence
+        : rawConf <= 1
+          ? Math.round(rawConf * 100)
+          : Math.round(rawConf);
+
+      return {
+        ...item,
+        ai_explanation: item.ai_explanation || ev.explanation || "",
+        ocr_confidence: ocrPct,
+        manual_review_flags: ev.manual_review_flags || [],
+        review_status: item.final_marks !== null ? "FACULTY_REVIEWED" : (ev.review_status || "NEEDS_MANUAL_REVIEW"),
+      };
+    });
+
+    const sorted = enriched.sort((a, b) => {
       const qA = a.answers?.questions?.question_no || 0;
       const qB = b.answers?.questions?.question_no || 0;
       return qA - qB;
     });
 
     res.json(sorted);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// POST /api/faculty/evaluations/:id/re-evaluate -> Re-run OCR/RAG evaluation for a question
+router.post("/evaluations/:id/re-evaluate", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { data: evalRow, error: evalErr } = await supabaseAdmin
+      .from("evaluations")
+      .select(`
+        id, answer_id,
+        answers!inner (
+          id, submission_id, ocr_text, ocr_confidence,
+          answer_submissions!inner ( id, exam_id, student_id, scanned_file_path ),
+          questions!inner ( id, question_no, question_text, marks, rubric, exam_id, exams ( subject_id ) )
+        )
+      `)
+      .eq("id", id)
+      .single();
+
+    if (evalErr || !evalRow) {
+      return res.status(404).json({ error: "Evaluation record not found" });
+    }
+
+    const ans = evalRow.answers;
+    const sub = ans.answer_submissions;
+    const q = ans.questions;
+    const subjectId = q.exams?.subject_id || null;
+
+    let ocrText = ans.ocr_text || "";
+    let ocrConf = ans.ocr_confidence || 0;
+
+    // If stored OCR text is a legacy fake stub, re-extract from the actual uploaded PDF
+    if (ocrText.startsWith("[Vision OCR Analysis PDF") || !ocrText.trim()) {
+      const pdfBuf = await getPdfBuffer(sub.id, sub.scanned_file_path);
+      if (pdfBuf) {
+        const ocrResult = await extractPdfOcrText(pdfBuf);
+        const { data: allQs } = await supabaseAdmin
+          .from("questions")
+          .select("id, question_no, question_text, marks")
+          .eq("exam_id", sub.exam_id)
+          .order("question_no", { ascending: true });
+        const splitMap = await splitAnswerScriptByQuestion(ocrResult.fullText, allQs || [q]);
+        ocrText = (splitMap[String(q.question_no)] || "").trim();
+        ocrConf = ocrText ? ocrResult.confidence : 0;
+
+        await supabaseAdmin
+          .from("answers")
+          .update({ ocr_text: ocrText, ocr_confidence: ocrConf })
+          .eq("id", ans.id);
+      }
+    }
+
+    const ragEval = await evaluateWithRag(
+      q.question_text,
+      q.marks,
+      ocrText,
+      subjectId,
+      sub.student_id,
+      q.rubric || null,
+      ocrConf
+    );
+
+    const evidencePayload = {
+      explanation: ragEval.explanation,
+      evidence_sources: ragEval.evidence_sources,
+      rubric_breakdown: ragEval.rubric_breakdown,
+      correct_points: ragEval.correct_points,
+      missing_points: ragEval.missing_points,
+      manual_review_flags: ragEval.manual_review_flags,
+      has_course_evidence: ragEval.has_course_evidence,
+      review_status: ragEval.review_status,
+      ocr_confidence: ragEval.ocr_confidence,
+    };
+
+    const { data: updated, error: updErr } = await supabaseAdmin
+      .from("evaluations")
+      .update({
+        ai_suggested_marks: ragEval.suggested_marks,
+        ai_confidence: ragEval.confidence,
+        ai_explanation: ragEval.explanation,
+        ai_evidence: evidencePayload,
+        final_marks: null,
+        published: false,
+      })
+      .eq("id", id)
+      .select()
+      .single();
+
+    if (updErr) throw updErr;
+    res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

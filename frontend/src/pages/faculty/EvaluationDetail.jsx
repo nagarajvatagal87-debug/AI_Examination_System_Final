@@ -17,6 +17,7 @@ export default function EvaluationDetail() {
   const [file, setFile] = useState(null)
 
   const [showReupload, setShowReupload] = useState(false)
+  const [uploading, setUploading] = useState(false)
 
   useEffect(() => { load() }, [examId, studentId])
 
@@ -27,12 +28,19 @@ export default function EvaluationDetail() {
       setStudent(s)
 
       if (s?.submissionId) {
+        const ts = Date.now()
         const [{ data: evals }, { data: fileRes }] = await Promise.all([
-          api.get(`/faculty/submissions/${s.submissionId}/evaluations`),
-          api.get(`/faculty/submissions/${s.submissionId}/file`).catch(() => ({ data: {} })),
+          api.get(`/faculty/submissions/${s.submissionId}/evaluations?t=${ts}`),
+          api.get(`/faculty/submissions/${s.submissionId}/file?t=${ts}`).catch(() => ({ data: {} })),
         ])
         setEvaluations(evals)
-        setPdfUrl(fileRes?.url || null)
+        const rawUrl = fileRes?.url || null
+        if (rawUrl) {
+          const sep = rawUrl.includes('?') ? '&' : '?'
+          setPdfUrl(rawUrl.includes('v=') ? rawUrl : `${rawUrl}${sep}v=${Date.now()}`)
+        } else {
+          setPdfUrl(null)
+        }
         const initial = {}
         evals.forEach((e) => { initial[e.id] = e.final_marks ?? e.ai_suggested_marks })
         setEditingMarks(initial)
@@ -44,19 +52,22 @@ export default function EvaluationDetail() {
 
   async function handleUploadAnswer() {
     if (!file) return setMsg('Choose a scanned answer PDF first.')
-    setMsg('Uploading & Processing Vision AI Evaluation...')
+    setUploading(true)
+    setMsg('Uploading PDF, extracting OCR text & running AI Evaluation...')
     try {
       const formData = new FormData()
       formData.append('file', file)
       await api.post(`/faculty/exams/${examId}/students/${studentId}/answer`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
-      setMsg('Answer Sheet uploaded & evaluated successfully!')
+      setMsg('✅ Answer Sheet overwritten, OCR extracted & AI evaluation updated!')
       setFile(null)
       setShowReupload(false)
       await load()
     } catch (err) {
       setMsg(err.response?.data?.error || 'Upload failed')
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -221,20 +232,20 @@ export default function EvaluationDetail() {
             />
             <button
               onClick={handleUploadAnswer}
-              disabled={!file}
+              disabled={!file || uploading}
               style={{
                 padding: '10px 22px',
                 fontSize: 13,
                 fontWeight: 800,
-                background: file ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)' : '#cbd5e1',
+                background: file && !uploading ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)' : '#cbd5e1',
                 color: '#ffffff',
                 border: 'none',
                 borderRadius: 8,
-                cursor: file ? 'pointer' : 'not-allowed',
-                boxShadow: file ? '0 4px 12px rgba(217, 119, 6, 0.3)' : 'none'
+                cursor: file && !uploading ? 'pointer' : 'not-allowed',
+                boxShadow: file && !uploading ? '0 4px 12px rgba(217, 119, 6, 0.3)' : 'none'
               }}
             >
-              🚀 Overwrite PDF & Re-Run AI Evaluation
+              {uploading ? '⏳ Extracting OCR & Evaluating...' : '🚀 Overwrite PDF & Re-Run AI Evaluation'}
             </button>
           </div>
         </div>
@@ -292,22 +303,22 @@ export default function EvaluationDetail() {
 
           <button
             onClick={handleUploadAnswer}
-            disabled={!file}
+            disabled={!file || uploading}
             style={{
               marginTop: 10,
               padding: '12px 28px',
               fontSize: 14,
               fontWeight: 800,
-              background: file ? 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)' : '#cbd5e1',
+              background: file && !uploading ? 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)' : '#cbd5e1',
               color: '#ffffff',
               border: 'none',
               borderRadius: 10,
-              boxShadow: file ? '0 4px 14px rgba(37, 99, 235, 0.35)' : 'none',
-              cursor: file ? 'pointer' : 'not-allowed',
+              boxShadow: file && !uploading ? '0 4px 14px rgba(37, 99, 235, 0.35)' : 'none',
+              cursor: file && !uploading ? 'pointer' : 'not-allowed',
               transition: 'all 0.2s ease'
             }}
           >
-            🚀 Upload & Run RAG AI Evaluation
+            {uploading ? '⏳ Extracting OCR & Evaluating...' : '🚀 Upload & Run RAG AI Evaluation'}
           </button>
         </div>
       ) : (

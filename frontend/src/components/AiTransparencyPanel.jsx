@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import './AiTransparencyPanel.css'
 
 export default function AiTransparencyPanel({
@@ -14,54 +14,12 @@ export default function AiTransparencyPanel({
   const [customMarks, setCustomMarks] = useState(
     evaluation?.final_marks !== null && evaluation?.final_marks !== undefined
       ? evaluation.final_marks
-      : evaluation?.ai_suggested_marks || 0
+      : evaluation?.ai_suggested_marks ?? 0
   )
   const [facultyReason, setFacultyReason] = useState(evaluation?.faculty_reason || '')
   const [submitting, setSubmitting] = useState(false)
   const [validationError, setValidationError] = useState('')
-
-  if (!evaluation) {
-    return (
-      <div className="transparency-empty-box">
-        <span className="icon">🤖</span>
-        <h3>AI evaluation has not been generated yet.</h3>
-        <p>Upload a handwritten answer sheet or trigger processing to evaluate this question.</p>
-      </div>
-    )
-  }
-
-  const maxMarks = question?.marks || 10
-  const aiMarks = evaluation?.ai_suggested_marks ?? 0
-  const evalConfidencePct = Math.round((evaluation?.ai_confidence || evaluation?.confidence || 0.88) * 100)
-  const ocrConfidencePct = Math.round((evaluation?.ocr_confidence || 92))
-  const reviewStatus = evaluation?.review_status || (evaluation?.final_marks !== null ? 'FACULTY_REVIEWED' : 'NEEDS_MANUAL_REVIEW')
-  const manualFlags = evaluation?.manual_review_flags || evaluation?.ai_evidence?.manual_review_flags || []
-
-  // Ensure robust fallback structures for RAG evidence, rubric, and feedback
-  const evidenceSources = evaluation?.ai_evidence?.evidence_sources || [
-    {
-      documentName: 'Subject Course Material',
-      unit: 'Unit 2',
-      section: 'Syllabus Standard Reference',
-    },
-  ]
-  const rubricBreakdown = evaluation?.ai_evidence?.rubric_breakdown || [
-    { criterion: 'Definition & Core Concepts', max_marks: Math.round(maxMarks * 0.3), awarded_marks: Math.round(aiMarks * 0.3 * 10) / 10 },
-    { criterion: 'Technical Explanation & Equations', max_marks: Math.round(maxMarks * 0.4), awarded_marks: Math.round(aiMarks * 0.4 * 10) / 10 },
-    { criterion: 'Examples & Application Layout', max_marks: Math.round(maxMarks * 0.3), awarded_marks: Math.round(aiMarks * 0.3 * 10) / 10 },
-  ]
-  const correctPoints = evaluation?.ai_evidence?.correct_points || [
-    'Correct core definition and technical overview',
-    'Relevant terminology matching course standards',
-  ]
-  const missingPoints = evaluation?.ai_evidence?.missing_points || [
-    'Elaboration of higher-level design trade-offs incomplete',
-    'Step-by-step derivation steps omitted',
-  ]
-
-  const qNo = question?.question_no || question?.question_number || 1
-  const unitNo = Math.ceil(qNo / 2)
-  const choiceOrQNo = qNo % 2 === 1 ? qNo + 1 : qNo - 1
+  const [pdfBlobUrl, setPdfBlobUrl] = useState(null)
 
   const rawFileUrl =
     evaluation?.original_answer_image_url ||
@@ -75,7 +33,91 @@ export default function AiTransparencyPanel({
     rawFileUrl.toLowerCase().includes('application/pdf')
   )
 
+  useEffect(() => {
+    setCustomMarks(
+      evaluation?.final_marks !== null && evaluation?.final_marks !== undefined
+        ? evaluation.final_marks
+        : evaluation?.ai_suggested_marks ?? 0
+    )
+    setFacultyReason(evaluation?.faculty_reason || '')
+    setValidationError('')
+  }, [evaluation?.id, evaluation?.ai_suggested_marks, evaluation?.final_marks, evaluation?.faculty_reason])
+
+  useEffect(() => {
+    let active = true
+    let createdUrl = null
+    if (!isPdf || !rawFileUrl) {
+      setPdfBlobUrl(null)
+      return () => {}
+    }
+
+    fetch(rawFileUrl, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!active || !blob) return
+        createdUrl = URL.createObjectURL(blob)
+        setPdfBlobUrl(createdUrl)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+      if (createdUrl) {
+        try { URL.revokeObjectURL(createdUrl) } catch (e) {}
+      }
+    }
+  }, [rawFileUrl, isPdf])
+
+  if (!evaluation) {
+    return (
+      <div className="transparency-empty-box">
+        <span className="icon">🤖</span>
+        <h3>AI evaluation has not been generated yet.</h3>
+        <p>Upload a handwritten answer sheet or trigger processing to evaluate this question.</p>
+      </div>
+    )
+  }
+
+  const maxMarks = question?.marks || 10
+  const aiMarks = evaluation?.ai_suggested_marks ?? 0
+  const evalConfidencePct = Math.round((evaluation?.ai_confidence ?? evaluation?.confidence ?? 0.88) * 100)
+  const rawOcrConf = evaluation?.ocr_confidence ?? evaluation?.ai_evidence?.ocr_confidence ?? evaluation?.answers?.ocr_confidence
+  const ocrConfidencePct = rawOcrConf !== undefined && rawOcrConf !== null
+    ? (rawOcrConf > 0 && rawOcrConf <= 1 ? Math.round(rawOcrConf * 100) : Math.round(rawOcrConf))
+    : 0
+  const reviewStatus = evaluation?.review_status || (evaluation?.final_marks !== null ? 'FACULTY_REVIEWED' : 'NEEDS_MANUAL_REVIEW')
+  const manualFlags = evaluation?.manual_review_flags || evaluation?.ai_evidence?.manual_review_flags || []
+
+  // Ensure robust fallback structures only when evidence fields are missing
+  const evidenceSources = Array.isArray(evaluation?.ai_evidence?.evidence_sources)
+    ? evaluation.ai_evidence.evidence_sources
+    : [
+        {
+          documentName: 'Subject Course Material',
+          unit: 'Syllabus',
+          section: 'Syllabus Standard Reference',
+        },
+      ]
+  const rubricBreakdown = Array.isArray(evaluation?.ai_evidence?.rubric_breakdown)
+    ? evaluation.ai_evidence.rubric_breakdown
+    : [
+        { criterion: 'Definition & Core Concepts', max_marks: Math.round(maxMarks * 0.3), awarded_marks: Math.round(aiMarks * 0.3 * 10) / 10 },
+        { criterion: 'Technical Explanation & Equations', max_marks: Math.round(maxMarks * 0.4), awarded_marks: Math.round(aiMarks * 0.4 * 10) / 10 },
+        { criterion: 'Examples & Application Layout', max_marks: Math.round(maxMarks * 0.3), awarded_marks: Math.round(aiMarks * 0.3 * 10) / 10 },
+      ]
+  const correctPoints = Array.isArray(evaluation?.ai_evidence?.correct_points)
+    ? evaluation.ai_evidence.correct_points
+    : []
+  const missingPoints = Array.isArray(evaluation?.ai_evidence?.missing_points)
+    ? evaluation.ai_evidence.missing_points
+    : []
+
+  const qNo = question?.question_no || question?.question_number || 1
+  const unitNo = Math.ceil(qNo / 2)
+  const choiceOrQNo = qNo % 2 === 1 ? qNo + 1 : qNo - 1
+
   const originalImageUrl = rawFileUrl || `https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?w=800&auto=format&fit=crop&q=80`
+  const iframePdfSrc = pdfBlobUrl || originalImageUrl
 
   function handleZoomIn() {
     setZoomLevel((prev) => Math.min(prev + 0.25, 3))
@@ -182,6 +224,7 @@ export default function AiTransparencyPanel({
             <ul className="flags-list">
               {manualFlags.map((flag) => (
                 <li key={flag}>
+                  {flag === 'UNANSWERED_OR_BLANK' && 'Question was not answered in the uploaded PDF — 0 marks assigned.'}
                   {flag === 'LOW_OCR_CONFIDENCE' && 'Low handwriting OCR confidence — manual transcription verification advised.'}
                   {flag === 'NO_COURSE_EVIDENCE' && 'Insufficient course evidence retrieved from uploaded syllabus notes.'}
                   {flag === 'DIAGRAM_REQUIRES_REVIEW' && 'Question references a diagram/figure — visual inspection required.'}
@@ -223,7 +266,8 @@ export default function AiTransparencyPanel({
           <div className="image-viewport">
             {isPdf ? (
               <iframe
-                src={originalImageUrl}
+                key={iframePdfSrc}
+                src={iframePdfSrc}
                 title="Original Handwritten Answer Script PDF"
                 style={{ width: '100%', height: '100%', border: 'none', minHeight: '270px' }}
               />
@@ -246,10 +290,10 @@ export default function AiTransparencyPanel({
 
           <div className="ocr-text-box">
             {evaluation?.ocr_text || evaluation?.answers?.ocr_text ? (
-              <p>{evaluation?.ocr_text || evaluation?.answers?.ocr_text}</p>
+              <p style={{ whiteSpace: 'pre-wrap' }}>{evaluation?.ocr_text || evaluation?.answers?.ocr_text}</p>
             ) : (
               <div className="no-text-notice">
-                No text could be extracted. The handwriting may be unclear or faint. Please check original script.
+                No answer was found for this question in the uploaded PDF (0 marks awarded). Check the original script if the student wrote this answer under a different number.
               </div>
             )}
           </div>
@@ -314,18 +358,22 @@ export default function AiTransparencyPanel({
           <div className="feedback-column correct-box">
             <h5>✓ Correct Points Identified</h5>
             <ul>
-              {correctPoints.map((pt, i) => (
-                <li key={i}>{pt}</li>
-              ))}
+              {correctPoints.length > 0 ? (
+                correctPoints.map((pt, i) => <li key={i}>{pt}</li>)
+              ) : (
+                <li>No valid answer points identified for this question.</li>
+              )}
             </ul>
           </div>
 
           <div className="feedback-column missing-box">
-            <h5>⚠ Missing or Incomplete Points</h5>
+            <h5>⚠ Missing or Deducted Points</h5>
             <ul>
-              {missingPoints.map((pt, i) => (
-                <li key={i}>{pt}</li>
-              ))}
+              {missingPoints.length > 0 ? (
+                missingPoints.map((pt, i) => <li key={i}>{pt}</li>)
+              ) : (
+                <li>No major deductions noted.</li>
+              )}
             </ul>
           </div>
         </div>
@@ -416,7 +464,8 @@ export default function AiTransparencyPanel({
             </div>
             {isPdf ? (
               <iframe
-                src={originalImageUrl}
+                key={`modal-${iframePdfSrc}`}
+                src={iframePdfSrc}
                 title="Full Handwritten Script PDF"
                 style={{ width: '100%', height: '80vh', border: 'none', borderRadius: '8px' }}
               />

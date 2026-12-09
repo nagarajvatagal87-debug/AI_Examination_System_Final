@@ -1,5 +1,44 @@
 [
   {
+    "id": "audit-1796711031551-hni3j1",
+    "user_id": "f5413928-2fe8-45b9-8dfb-847eadc5c5d1",
+    "user_role": "examdept",
+    "action": "QUESTION_PAPER_REGISTERED",
+    "entity_type": "question_papers",
+    "entity_id": "qp-1796711031343-7iv",
+    "old_value": null,
+    "new_value": "Title: deeplearning, Status: SECURED",
+    "reason": "",
+    "department_id": null,
+    "created_at": "2026-12-08T06:23:51.551Z"
+  },
+  {
+    "id": "audit-1796383060139-gosfj1",
+    "user_id": "9e9f16a4-a622-4121-b6e1-b7075f947b25",
+    "user_role": "hod",
+    "action": "CERTIFICATE_GENERATED",
+    "entity_type": "ACTIVITY_CERTIFICATE",
+    "entity_id": "act-1791109419734-txm4a",
+    "old_value": null,
+    "new_value": "Generated 1 certificates",
+    "reason": "",
+    "department_id": "37909cba-a75d-428e-9181-fddf9920fb0b",
+    "created_at": "2026-12-04T11:17:40.139Z"
+  },
+  {
+    "id": "audit-1796383055510-y9rjwc",
+    "user_id": "9e9f16a4-a622-4121-b6e1-b7075f947b25",
+    "user_role": "hod",
+    "action": "CERTIFICATE_GENERATED",
+    "entity_type": "ACTIVITY_CERTIFICATE",
+    "entity_id": "act-1791109419734-txm4a",
+    "old_value": null,
+    "new_value": "Generated 1 certificates",
+    "reason": "",
+    "department_id": "37909cba-a75d-428e-9181-fddf9920fb0b",
+    "created_at": "2026-12-04T11:17:35.510Z"
+  },
+  {
     "id": "audit-1793289608517-m7u33v",
     "user_id": "85947c37-dfc9-442b-9918-72b4124492ff",
     "user_role": "student",

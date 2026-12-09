@@ -50,14 +50,14 @@
   "f1c125fa-ca62-44a8-9e88-1c96c0fa9358:85947c37-dfc9-442b-9918-72b4124492ff": {
     "subject_id": "f1c125fa-ca62-44a8-9e88-1c96c0fa9358",
     "student_id": "85947c37-dfc9-442b-9918-72b4124492ff",
-    "internal1_marks": 14,
-    "internal2_marks": 12,
+    "internal1_marks": 15,
+    "internal2_marks": 0,
     "internal3_marks": 10,
     "assignment_marks": 10,
-    "total_internal_marks": 46,
+    "total_internal_marks": 35,
     "is_eligible": true,
     "status": "draft",
-    "updated_at": "2026-10-10T12:04:35.239Z"
+    "updated_at": "2026-12-07T07:32:54.939Z"
   },
   "f1c125fa-ca62-44a8-9e88-1c96c0fa9358:6f47f01e-41a4-4728-be8b-f7f733a9e69f": {
     "subject_id": "f1c125fa-ca62-44a8-9e88-1c96c0fa9358",
