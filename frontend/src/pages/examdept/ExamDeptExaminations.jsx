@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../api/client.js'
 import './ExamDeptExaminations.css'
 
@@ -62,8 +62,11 @@ export default function ExamDeptExaminations() {
   const [selectedExamForPaper, setSelectedExamForPaper] = useState(null)
   const [paperData, setPaperData] = useState(null)
   const [notesFile, setNotesFile] = useState(null)
+  const [syllabusFile, setSyllabusFile] = useState(null)
+  const [pyqFile, setPyqFile] = useState(null)
   const [focusPrompt, setFocusPrompt] = useState('')
   const [generatingPaper, setGeneratingPaper] = useState(false)
+  const [savingToRepo, setSavingToRepo] = useState(false)
   const [paperMsg, setPaperMsg] = useState('')
 
   // Department-Wise Hall Ticket Roster State
@@ -75,6 +78,7 @@ export default function ExamDeptExaminations() {
   const [showAllTicketsModal, setShowAllTicketsModal] = useState(false)
 
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const [activeTab, setActiveTab] = useState('SCHEDULE') // SCHEDULE, CENTRES, HALL_TICKETS
   const [centres, setCentres] = useState([])
@@ -142,6 +146,13 @@ export default function ExamDeptExaminations() {
     loadDepartments()
     load()
   }, [])
+
+  useEffect(() => {
+    if (searchParams.get('openAiPaper') === '1') {
+      handleOpenAiPaperModal(null)
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams])
 
   useEffect(() => {
     if (activeTab === 'CENTRES') loadCentres()
@@ -588,35 +599,48 @@ export default function ExamDeptExaminations() {
     }
   }
 
-  function handleOpenAiPaperModal(exam) {
+  function handleOpenAiPaperModal(exam = null) {
     setSelectedExamForPaper(exam)
-    const deptName = exam.subjects?.departments?.name ? `DEPARTMENT OF ${exam.subjects.departments.name.toUpperCase()}` : 'DEPARTMENT OF COMPUTER APPLICATIONS'
-    const subjName = exam.subjects?.name || 'Subject'
-    const subjCode = exam.subjects?.code || 'CODE'
+    const activeDept = departments.find((d) => d.id === selectedDeptId)
+    const fallbackSubj = (filteredSubjects && filteredSubjects[0]) || subjects[0]
+    const deptName = exam?.subjects?.departments?.name
+      ? `DEPARTMENT OF ${exam.subjects.departments.name.toUpperCase()}`
+      : activeDept?.name
+        ? `DEPARTMENT OF ${activeDept.name.toUpperCase()}`
+        : 'DEPARTMENT OF MASTER OF COMPUTER APPLICATIONS (MCA)'
+    const subjName = exam?.subjects?.name || exam?.subjectName || fallbackSubj?.name || 'Deep Learning & Neural Networks'
+    const subjCode = exam?.subjects?.code || exam?.subjectCode || fallbackSubj?.code || '22MCA31'
 
+    setNotesFile(null)
+    setSyllabusFile(null)
+    setPyqFile(null)
+    setPaperMsg('')
     setPaperData({
       institution: "DAYANANDA SAGAR ACADEMY OF TECHNOLOGY & MANAGEMENT",
       department: deptName,
-      examTitle: exam.title || "MAIN EXAMINATION SERIES — 2026",
+      examTitle: exam?.title || "MAIN EXAMINATION SERIES — 2026",
       subjectName: subjName,
       subjectCode: subjCode,
       time: "3 Hours",
-      maxMarks: Number(exam.total_marks) || 100,
+      maxMarks: Number(exam?.total_marks) || 100,
       modules: []
     })
     setShowAiPaperModal(true)
   }
 
   async function handleGenerateAiPaper() {
-    if (!notesFile && !focusPrompt.trim()) {
-      return setPaperMsg('⚠️ Please upload a notes PDF/document file or enter subject topics to generate questions strictly from notes.')
+    if (!notesFile && !syllabusFile && !pyqFile && !focusPrompt.trim()) {
+      return setPaperMsg('⚠️ Please upload at least one PDF (Course Notes, Syllabus, or Previous Year Questions) or enter subject topics.')
     }
     setGeneratingPaper(true)
-    setPaperMsg(`🤖 AI Groq LLM (llama-3.3-70b) reading full uploaded notes content from "${notesFile?.name || 'Provided Topics'}"...`)
+    const uploadedNames = [notesFile?.name, syllabusFile?.name, pyqFile?.name].filter(Boolean).join(', ')
+    setPaperMsg(`🤖 Groq AI reading ${uploadedNames || 'provided topics'} & generating 5-Module VTU Question Paper...`)
 
     try {
       const formData = new FormData()
-      if (notesFile) formData.append('file', notesFile)
+      if (notesFile) formData.append('notesFile', notesFile)
+      if (syllabusFile) formData.append('syllabusFile', syllabusFile)
+      if (pyqFile) formData.append('pyqFile', pyqFile)
       formData.append('subjectName', paperData.subjectName)
       formData.append('subjectCode', paperData.subjectCode)
       formData.append('departmentName', paperData.department)
@@ -635,7 +659,7 @@ export default function ExamDeptExaminations() {
           subjectName: data.subjectName || prev.subjectName,
           subjectCode: data.subjectCode || prev.subjectCode,
         }))
-        setPaperMsg(`✅ Official 5-Module Question Paper generated strictly from notes file "${notesFile?.name || 'Uploaded Content'}"!`)
+        setPaperMsg(`✅ Official 5-Module Question Paper generated strictly from uploaded sources (${uploadedNames || 'Topics'})!`)
       } else {
         throw new Error(data?.error || 'Invalid structure returned')
       }
@@ -644,6 +668,26 @@ export default function ExamDeptExaminations() {
       setPaperMsg(`❌ Question Generation Failed: ${err.response?.data?.error || err.message}`)
     } finally {
       setGeneratingPaper(false)
+    }
+  }
+
+  async function handleSavePaperToRepository() {
+    if (!paperData) return
+    setSavingToRepo(true)
+    try {
+      await api.post('/examdept/question-papers', {
+        exam_id: selectedExamForPaper?.id || null,
+        paper_title: `${paperData.examTitle} — ${paperData.subjectName}`,
+        subject_code: paperData.subjectCode,
+        subject_name: paperData.subjectName,
+        version: 'V1.0 (AI Generated)',
+        status: 'SECURED',
+      })
+      setPaperMsg('✅ Question Paper saved & secured in the Confidential Question Paper Repository!')
+    } catch (err) {
+      setPaperMsg(`❌ Failed to save to repository: ${err.response?.data?.error || err.message}`)
+    } finally {
+      setSavingToRepo(false)
     }
   }
 
@@ -713,6 +757,13 @@ export default function ExamDeptExaminations() {
               ))}
             </select>
           </div>
+
+          <button
+            onClick={() => handleOpenAiPaperModal(null)}
+            style={{ padding: '10px 16px', borderRadius: 12, border: '1.5px solid #c084fc', background: '#faf5ff', color: '#7e22ce', fontWeight: 800, fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap' }}
+          >
+            🤖 AI Question Paper
+          </button>
 
           <button className="ede-btn-primary" onClick={() => setShowCreate(!showCreate)}>
             + Create Main Exam
@@ -969,7 +1020,13 @@ export default function ExamDeptExaminations() {
             <div className="glass-panel" style={{ gridColumn: '1 / -1', padding: 40, textAlign: 'center', color: '#64748b' }}>
               <span style={{ fontSize: 40, display: 'block', marginBottom: 14 }}>📋</span>
               <strong style={{ color: '#0f172a', fontSize: 18 }}>No Main Examinations Scheduled for Selected Department</strong>
-              <p style={{ margin: '8px 0 16px 0', fontSize: 14 }}>Click "+ Create Main Exam" above to schedule a new examination series.</p>
+              <p style={{ margin: '8px 0 18px 0', fontSize: 14 }}>Click "+ Create Main Exam" above to schedule a new exam, or generate an AI Question Paper directly from Notes, Syllabus & Previous Year Questions.</p>
+              <button
+                onClick={() => handleOpenAiPaperModal(null)}
+                style={{ padding: '10px 20px', borderRadius: 10, border: '1.5px solid #c084fc', background: '#faf5ff', color: '#7e22ce', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}
+              >
+                🤖 Generate AI Question Paper from Notes / Syllabus / PYQs
+              </button>
             </div>
           )}
         </div>
@@ -1952,21 +2009,60 @@ export default function ExamDeptExaminations() {
 
             {/* Source Notes Upload & Generation Controls */}
             <div style={{ background: '#f8fafc', padding: 22, borderRadius: 14, border: '1px solid #e2e8f0', marginBottom: 26, display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.6fr', gap: 12 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, color: '#475569', fontWeight: 700, marginBottom: 6 }}>📄 Upload Syllabus / Notes PDF Document:</label>
-                  <input type="file" accept="application/pdf" onChange={(e) => setNotesFile(e.target.files[0])} style={{ fontSize: 12, color: '#334155', width: '100%' }} />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 12, color: '#1d4ed8', fontWeight: 700, marginBottom: 6 }}>💬 Custom Focus Instructions / AI Prompt:</label>
+                  <label style={{ display: 'block', fontSize: 11, color: '#475569', fontWeight: 700, marginBottom: 4 }}>Subject Name</label>
                   <input
                     type="text"
-                    placeholder="e.g., Focus heavily on Normalization, 2PL, ER Diagrams & SQL Joins"
-                    value={focusPrompt}
-                    onChange={(e) => setFocusPrompt(e.target.value)}
+                    value={paperData.subjectName}
+                    onChange={(e) => setPaperData({ ...paperData, subjectName: e.target.value })}
                     className="ede-input"
                   />
                 </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, color: '#475569', fontWeight: 700, marginBottom: 4 }}>Subject Code</label>
+                  <input
+                    type="text"
+                    value={paperData.subjectCode}
+                    onChange={(e) => setPaperData({ ...paperData, subjectCode: e.target.value })}
+                    className="ede-input"
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, color: '#475569', fontWeight: 700, marginBottom: 4 }}>Exam Series Title</label>
+                  <input
+                    type="text"
+                    value={paperData.examTitle}
+                    onChange={(e) => setPaperData({ ...paperData, examTitle: e.target.value })}
+                    className="ede-input"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
+                <div style={{ background: '#ffffff', padding: 12, borderRadius: 10, border: '1px solid #cbd5e1' }}>
+                  <label style={{ display: 'block', fontSize: 12, color: '#1d4ed8', fontWeight: 800, marginBottom: 6 }}>📘 Full Course Notes PDF</label>
+                  <input type="file" accept=".pdf,.txt,.md" onChange={(e) => setNotesFile(e.target.files[0])} style={{ fontSize: 12, color: '#334155', width: '100%' }} />
+                </div>
+                <div style={{ background: '#ffffff', padding: 12, borderRadius: 10, border: '1px solid #cbd5e1' }}>
+                  <label style={{ display: 'block', fontSize: 12, color: '#047857', fontWeight: 800, marginBottom: 6 }}>📋 Official Syllabus PDF</label>
+                  <input type="file" accept=".pdf,.txt,.md" onChange={(e) => setSyllabusFile(e.target.files[0])} style={{ fontSize: 12, color: '#334155', width: '100%' }} />
+                </div>
+                <div style={{ background: '#ffffff', padding: 12, borderRadius: 10, border: '1px solid #cbd5e1' }}>
+                  <label style={{ display: 'block', fontSize: 12, color: '#7e22ce', fontWeight: 800, marginBottom: 6 }}>📝 Previous Year Questions (PYQ)</label>
+                  <input type="file" accept=".pdf,.txt,.md" onChange={(e) => setPyqFile(e.target.files[0])} style={{ fontSize: 12, color: '#334155', width: '100%' }} />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#1d4ed8', fontWeight: 700, marginBottom: 6 }}>💬 Custom Focus Instructions / Topic Weightage (Optional):</label>
+                <input
+                  type="text"
+                  placeholder="e.g., Emphasize CNN, Backpropagation & Transformers matching PYQ pattern"
+                  value={focusPrompt}
+                  onChange={(e) => setFocusPrompt(e.target.value)}
+                  className="ede-input"
+                />
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -1975,7 +2071,7 @@ export default function ExamDeptExaminations() {
                   onClick={handleGenerateAiPaper}
                   className="ede-btn-primary"
                 >
-                  {generatingPaper ? '⏳ Groq LLM Analyzing PDF & Generating...' : '⚡ Generate Groq AI Question Paper'}
+                  {generatingPaper ? '⏳ Groq LLM Analyzing Sources & Generating...' : '⚡ Generate 5-Module AI Question Paper'}
                 </button>
               </div>
             </div>
@@ -2136,14 +2232,23 @@ export default function ExamDeptExaminations() {
             </div>
 
             {/* Bottom Action Footer */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, color: '#64748b' }}>Review and edit question text above before official print distribution.</span>
-              <button
-                onClick={handlePrintQuestionPaper}
-                className="ede-btn-emerald"
-              >
-                📥 Approve & Print Question Paper PDF
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 13, color: '#64748b' }}>Review and edit question text above before saving or printing.</span>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button
+                  disabled={savingToRepo || !paperData?.modules?.length}
+                  onClick={handleSavePaperToRepository}
+                  className="ede-btn-primary"
+                >
+                  {savingToRepo ? '⏳ Securing...' : '🔒 Save & Lock to Repository'}
+                </button>
+                <button
+                  onClick={handlePrintQuestionPaper}
+                  className="ede-btn-emerald"
+                >
+                  📥 Approve & Print Question Paper PDF
+                </button>
+              </div>
             </div>
 
           </div>

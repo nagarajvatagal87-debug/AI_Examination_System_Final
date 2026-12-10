@@ -985,43 +985,63 @@ router.get("/subjects", async (req, res) => {
 });
 
 // POST /api/examdept/generate-question-paper -> Groq LLM AI Question Paper Generator
-router.post("/generate-question-paper", upload.single("file"), async (req, res) => {
+const qpUpload = upload.fields([
+  { name: "file", maxCount: 1 },
+  { name: "notesFile", maxCount: 1 },
+  { name: "syllabusFile", maxCount: 1 },
+  { name: "pyqFile", maxCount: 1 }
+]);
+
+async function extractTextFromUploadedFile(fileObj, charLimit = 18000) {
+  if (!fileObj) return "";
+  const fname = fileObj.originalname || "document";
+  try {
+    if (fileObj.mimetype === "application/pdf" || fname.toLowerCase().endsWith(".pdf")) {
+      const pdfData = await pdfParse(fileObj.buffer);
+      return (pdfData.text || "").trim().slice(0, charLimit);
+    }
+    return fileObj.buffer.toString("utf-8").trim().slice(0, charLimit);
+  } catch (e) {
+    console.warn(`Text extraction note for "${fname}":`, e.message);
+    return fileObj.buffer.toString("utf-8").trim().slice(0, charLimit);
+  }
+}
+
+router.post("/generate-question-paper", qpUpload, async (req, res) => {
   try {
     const { subjectName, subjectCode, departmentName, examTitle, focusPrompt } = req.body;
-    const fileName = req.file ? req.file.originalname : "Uploaded_Notes.pdf";
     const apiKey = process.env.GROQ_API_KEY;
 
     if (!apiKey) {
       return res.status(500).json({ error: "GROQ_API_KEY environment variable is not configured." });
     }
 
-    let extractedPdfText = "";
-    if (req.file) {
-      try {
-        if (req.file.mimetype === "application/pdf" || fileName.toLowerCase().endsWith(".pdf")) {
-          const pdfData = await pdfParse(req.file.buffer);
-          extractedPdfText = pdfData.text ? pdfData.text.slice(0, 45000) : "";
-        } else {
-          // Plain text / Markdown / Document notes
-          extractedPdfText = req.file.buffer.toString("utf-8").slice(0, 45000);
-        }
-        console.log(`Extracted ${extractedPdfText.length} characters from uploaded notes document "${fileName}"`);
-      } catch (pdfErr) {
-        console.warn("Notes file text extraction note:", pdfErr.message);
-        extractedPdfText = req.file.buffer.toString("utf-8").slice(0, 45000);
-      }
-    }
+    const legacyFile = req.files?.file?.[0] || req.file || null;
+    const notesFileObj = req.files?.notesFile?.[0] || legacyFile;
+    const syllabusFileObj = req.files?.syllabusFile?.[0] || null;
+    const pyqFileObj = req.files?.pyqFile?.[0] || null;
 
-    const notesContent = extractedPdfText.trim() || focusPrompt?.trim() || "";
-    if (!notesContent) {
+    const [notesText, syllabusText, pyqText] = await Promise.all([
+      extractTextFromUploadedFile(notesFileObj, 22000),
+      extractTextFromUploadedFile(syllabusFileObj, 14000),
+      extractTextFromUploadedFile(pyqFileObj, 14000)
+    ]);
+
+    const sourceSections = [];
+    if (notesText) sourceSections.push(`[FULL COURSE NOTES — ${notesFileObj.originalname}]:\n${notesText}`);
+    if (syllabusText) sourceSections.push(`[OFFICIAL SYLLABUS — ${syllabusFileObj.originalname}]:\n${syllabusText}`);
+    if (pyqText) sourceSections.push(`[PREVIOUS YEAR QUESTIONS (PYQ REFERENCE) — ${pyqFileObj.originalname}]:\n${pyqText}`);
+
+    const combinedContent = sourceSections.join("\n\n===\n\n") || focusPrompt?.trim() || "";
+    if (!combinedContent) {
       return res.status(400).json({
-        error: "No notes content provided. Please upload a notes file (PDF/Text) or enter specific subject topics to generate questions strictly from notes."
+        error: "No notes, syllabus, or PYQ content provided. Please upload at least one PDF/Text file or enter subject topics."
       });
     }
 
     const systemPrompt = `You are the Controller of Examinations at Dayananda Sagar Academy of Technology and Management (DSATM).
-CRITICAL MANDATE: You MUST generate questions STRICTLY AND EXCLUSIVELY derived from the provided uploaded notes/syllabus content.
-Do NOT invent or introduce outside concepts or external questions that do not appear in the uploaded notes.
+CRITICAL MANDATE: Generate exam questions STRICTLY derived from the provided Course Notes, Syllabus, and Previous Year Question Paper (PYQ) style/weightage.
+Do NOT invent unrelated external topics that are absent from the provided materials.
 
 Header Information:
 - Institution: DAYANANDA SAGAR ACADEMY OF TECHNOLOGY AND MANAGEMENT
@@ -1033,13 +1053,13 @@ Header Information:
 - Duration: 3 Hours | Max Marks: 100
 
 Format Requirement:
-Generate exactly 5 Modules (Module 1 to Module 5), evenly dividing the topics in the uploaded notes.
+Generate exactly 5 Modules (Module 1 to Module 5), evenly dividing the syllabus/notes topics.
 Each Module MUST contain TWO choice questions of 20 marks each:
 - Question A (e.g. Q1): Part (a) [10 Marks] and Part (b) [10 Marks]
 - OR
 - Question B (e.g. Q2): Part (a) [10 Marks] and Part (b) [10 Marks]
 
-Return STRICT JSON matching this structure:
+Return ONLY valid JSON matching this exact structure (no markdown fences):
 {
   "institution": "DAYANANDA SAGAR ACADEMY OF TECHNOLOGY AND MANAGEMENT",
   "department": "${departmentName || "DEPARTMENT OF MASTER OF COMPUTER APPLICATIONS"}",
@@ -1064,40 +1084,69 @@ Return STRICT JSON matching this structure:
   ]
 }`;
 
-    const promptUser = `Uploaded Notes File: ${fileName}
-Full Extracted Notes & Syllabus Content (STRICT SOURCE):
+    const promptUser = `Uploaded Source Materials:
 ---
-${notesContent}
+${combinedContent}
 ---
 
 Additional Teacher Focus Instructions:
-${focusPrompt || "Distribute the topics from the uploaded notes evenly across Modules 1 to 5."}
+${focusPrompt || "Distribute topics across Modules 1 to 5. Match question phrasing rigor and mark weightage to standard VTU/PYQ patterns."}
 
-Please generate a complete 5-Module VTU/DSATM question paper strictly based on the uploaded notes text above for ${subjectName} (${subjectCode}). Ensure every sub-question (partA and partB) carries exactly 10 marks.`;
+Generate the complete 5-Module (Q1 to Q10) VTU/DSATM question paper JSON for ${subjectName || "Subject"} (${subjectCode || "CODE"}).`;
 
-    const groqRes = await axios.post(
-      "https://api.groq.com/openai/v1/chat/completions",
-      {
-        model: "llama-3.3-70b-versatile",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: promptUser }
-        ],
-        temperature: 0.1,
-        response_format: { type: "json_object" }
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
-        },
-        timeout: 45000
-      }
+    const modelsToTry = Array.from(
+      new Set([
+        process.env.EVALUATION_MODEL || "openai/gpt-oss-120b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b"
+      ])
     );
 
-    const jsonText = groqRes.data.choices[0].message.content;
-    const result = JSON.parse(jsonText);
-    res.json(result);
+    let parsedResult = null;
+    let lastErr = null;
+    for (const modelId of modelsToTry) {
+      try {
+        const body = {
+          model: modelId,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: promptUser }
+          ],
+          temperature: 0.15
+        };
+        if (modelId !== "openai/gpt-oss-20b") {
+          body.response_format = { type: "json_object" };
+        }
+        const groqRes = await axios.post(
+          "https://api.groq.com/openai/v1/chat/completions",
+          body,
+          {
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json"
+            },
+            timeout: 45000
+          }
+        );
+        const raw = groqRes.data?.choices?.[0]?.message?.content || "";
+        const jsonMatch = String(raw).match(/\{[\s\S]*\}/);
+        const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
+        if (parsed && Array.isArray(parsed.modules) && parsed.modules.length > 0) {
+          parsedResult = parsed;
+          break;
+        }
+      } catch (e) {
+        lastErr = e;
+        console.warn(`Groq question generation model ${modelId} failed:`, e.response?.data?.error?.message || e.message);
+      }
+    }
+
+    if (!parsedResult) {
+      throw new Error(lastErr?.response?.data?.error?.message || lastErr?.message || "All Groq models failed to generate question paper.");
+    }
+
+    res.json(parsedResult);
   } catch (err) {
     console.error("Groq AI Notes Question Generation error:", err.message);
     res.status(500).json({ error: err.response?.data?.error?.message || err.message });

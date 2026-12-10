@@ -611,23 +611,41 @@ CRITICAL REQUIREMENTS:
 5. For each question, assign Course Outcome ("co": "CO1", "CO2", "CO3", "CO4", or "CO5") and Bloom's Taxonomy Level ("rbt": "L1", "L2", "L3", "L4", "L5", or "L6").
 6. Return ONLY a valid JSON array of 10 objects with keys: "question_no" (1 to 10), "marks" (10), "co" (string), "rbt" (string), "difficulty" ("easy"/"medium"/"hard"), "question_text" (string).`;
 
-          const groqRes = await axios.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            {
-              model: "llama-3.3-70b-versatile",
-              messages: [{ role: "user", content: prompt }],
-              temperature: 0.3,
-            },
-            {
-              headers: { Authorization: `Bearer ${groqApiKey}`, "Content-Type": "application/json" },
-              timeout: 15000,
-            }
+          const facultyModels = Array.from(
+            new Set([
+              process.env.EVALUATION_MODEL || "openai/gpt-oss-120b",
+              "openai/gpt-oss-120b",
+              "qwen/qwen3.8-27b",
+              "openai/gpt-oss-20b"
+            ])
           );
+          for (const modelId of facultyModels) {
+            try {
+              const groqRes = await axios.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                {
+                  model: modelId,
+                  messages: [{ role: "user", content: prompt }],
+                  temperature: 0.3,
+                },
+                {
+                  headers: { Authorization: `Bearer ${groqApiKey}`, "Content-Type": "application/json" },
+                  timeout: 20000,
+                }
+              );
 
-          const content = groqRes.data?.choices?.[0]?.message?.content || "";
-          const jsonMatch = content.match(/\[[\s\S]*\]/);
-          if (jsonMatch) {
-            newQuestions = JSON.parse(jsonMatch[0]);
+              const content = groqRes.data?.choices?.[0]?.message?.content || "";
+              const jsonMatch = content.match(/\[[\s\S]*\]/);
+              if (jsonMatch) {
+                const parsed = JSON.parse(jsonMatch[0]);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  newQuestions = parsed;
+                  break;
+                }
+              }
+            } catch (mErr) {
+              console.warn(`Faculty Groq model ${modelId} fallback:`, mErr.message);
+            }
           }
         } catch (groqErr) {
           console.warn("Groq question generation fallback:", groqErr.message);

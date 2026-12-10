@@ -1,5 +1,18 @@
 [
   {
+    "id": "audit-1796881139226-bmuf9o",
+    "user_id": "f5413928-2fe8-45b9-8dfb-847eadc5c5d1",
+    "user_role": "examdept",
+    "action": "QUESTION_PAPER_REGISTERED",
+    "entity_type": "question_papers",
+    "entity_id": "qp-1796881138466-qoc",
+    "old_value": null,
+    "new_value": "Title: MAIN EXAMINATION SERIES — 2026 — Deep Learning, Status: SECURED",
+    "reason": "",
+    "department_id": null,
+    "created_at": "2026-12-10T05:38:59.226Z"
+  },
+  {
     "id": "audit-1796711031551-hni3j1",
     "user_id": "f5413928-2fe8-45b9-8dfb-847eadc5c5d1",
     "user_role": "examdept",

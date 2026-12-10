@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import api from '../../api/client.js'
 import './ExamDeptDashboard.css'
 
 export default function ExamDeptQuestionPapers() {
+  const navigate = useNavigate()
   const [papers, setPaperList] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -58,11 +60,20 @@ export default function ExamDeptQuestionPapers() {
   return (
     <div className="edd-wrap">
       <div className="edd-section-box">
-        <div style={{ marginBottom: 20 }}>
-          <h2 style={{ fontSize: 20, margin: '0 0 6px 0', color: '#0f172a', fontWeight: 800 }}>📄 Confidential Question Paper Repository</h2>
-          <p style={{ fontSize: 13, color: '#64748b', margin: 0, fontWeight: 600 }}>
-            Main Examination Question Paper security repository. Papers are encrypted, confidential, and accessible strictly by authorized examination personnel.
-          </p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
+          <div>
+            <h2 style={{ fontSize: 20, margin: '0 0 6px 0', color: '#0f172a', fontWeight: 800 }}>📄 Confidential Question Paper Repository</h2>
+            <p style={{ fontSize: 13, color: '#64748b', margin: 0, fontWeight: 600 }}>
+              Main Examination Question Paper security repository. Generate papers from Notes / Syllabus / PYQs or lock approved sets below.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/examdept/examinations?openAiPaper=1')}
+            style={{ padding: '10px 18px', borderRadius: 10, border: '1.5px solid #c084fc', background: '#faf5ff', color: '#7e22ce', fontWeight: 800, fontSize: 13, cursor: 'pointer' }}
+          >
+            🤖 AI Generate Paper (Notes / Syllabus / PYQ) →
+          </button>
         </div>
 
         {statusMsg.text && (
